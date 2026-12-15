@@ -15,22 +15,17 @@
 #include "io/amira.hh"
 #endif
 
+#include <yaml-cpp/yaml.h>
+
+#include "model_setup.hh"
 #include "ABM.cpp"
 
-std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vector<int>>> create_trajectories(int nbr_trajectories, std::vector<std::vector<int>> trajectories_nr_state_previous, 
-  std::vector<std::vector<std::vector<int>>> eventData, std::vector<std::vector<std::vector<std::vector<double>>>> facilityCoordinates_allCategories_all_days, std::vector<std::unordered_map<int, int>> facilityCoordinates_home_all_days, 
-  std::vector<std::vector<std::vector<int>>> facilityLabels_allCategories_all_days, int dt_inv, int step, int nr_day, std::vector<std::vector<std::vector<int>>>& jump_matrix, std::vector<std::vector<std::vector<std::vector<int>>>>& jump_matrix_agent_IDs) {
-
-  auto check_bounds = [&](int prev_state_nr, int state_nr, int step) {
-      if (prev_state_nr < 0 || prev_state_nr >= nbr_federal_states ||
-          state_nr      < 0 || state_nr      >= nbr_federal_states) {
-          std::cout << "INVALID INDEX in jump_matrix: "
-                    << "step=" << step
-                    << ", prev_state_nr=" << prev_state_nr
-                    << ", state_nr=" << state_nr << std::endl;
-          std::exit(EXIT_FAILURE);
-      }
-  };
+std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vector<int>>> create_trajectories(int nbr_trajectories,
+  const std::vector<std::vector<std::vector<int>>>& eventData,
+  const std::vector<std::vector<std::vector<std::vector<double>>>>& facilityCoordinates_allCategories_all_days,
+  const std::vector<std::unordered_map<int, int>>& facilityCoordinates_home_all_days,
+  const std::vector<std::vector<std::vector<int>>>& facilityLabels_allCategories_all_days,
+  int dt_inv, int step, int nr_day) {
 
   double dt = 1.0/dt_inv;
 
@@ -42,21 +37,8 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
   std::vector<std::vector<std::vector<double>>> trajectories(nbr_trajectories, std::vector<std::vector<double>>(2, std::vector<double>(2,-1.0))); 
   std::unordered_map<int, int> map_agent_id_idx_first_event_data;
 
-  std::vector<std::vector<int>> trajectories_nr_state_storage;  
-  std::vector<std::vector<int>>* trajectories_nr_state = nullptr;
-  int timestep_check;
-  if (step == 0) {
-      // trajectories_nr_state_previous und trajectories_nr_state zeigen auf den selben Speicher, weil für step 0 es kein trajectories_nr_state_previous gibt
-      trajectories_nr_state = &trajectories_nr_state_previous; 
-      timestep_check = 0;
-  } else {
-      // eigenes Objekt
-      trajectories_nr_state = &trajectories_nr_state_storage;
-      timestep_check = 1; // fuer trajectories_nr_state_previous
-  }
-  trajectories_nr_state->resize(nbr_trajectories, std::vector<int>(2,-1));
+  std::vector<std::vector<int>> trajectories_nr_state(nbr_trajectories, std::vector<int>(2,-1));
 
-    
   int previous_person_id = -1;
   int previous_person_id_map_first_event = -1;
   bool added_extra_event = false;
@@ -121,10 +103,10 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
 
         state_nr = facilityLabels_allCategories_nr_day.at(0).at(facility_id_skipping_agent);
         trajectories[skipping_agent_id][0] = std::vector<double>{x, y}; 
-        (*trajectories_nr_state)[skipping_agent_id][0] = state_nr; //number of state in Germany
+        trajectories_nr_state[skipping_agent_id][0] = state_nr; //number of state in Germany
 
         trajectories[skipping_agent_id][1] = std::vector<double>{x, y}; 
-        (*trajectories_nr_state)[skipping_agent_id][1] = state_nr; //number of state in Germany
+        trajectories_nr_state[skipping_agent_id][1] = state_nr; //number of state in Germany
       }
       else if (trajectories[skipping_agent_id][1][0] < 0.0) { // final event not added
         int end_index_agent_id = map_agent_id_idx_first_event_data.at(skipping_agent_id); // first event of the day of skipping_agent_id
@@ -142,28 +124,14 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
           state_nr = facilityLabels_allCategories_nr_day.at(category_id_start).at(facility_id_start);
 
           trajectories[skipping_agent_id][1] = std::vector<double>{x, y}; 
-          (*trajectories_nr_state)[skipping_agent_id][1] = state_nr; //number of state in Germany 
-
-          int prev_state_nr = trajectories_nr_state_previous.at(skipping_agent_id).at(timestep_check);
-          if (prev_state_nr > -1 && prev_state_nr != state_nr) { 
-            check_bounds(prev_state_nr, state_nr, corrected_step);
-            jump_matrix[corrected_step][prev_state_nr][state_nr] += 1;
-            jump_matrix_agent_IDs[corrected_step][prev_state_nr][state_nr].push_back(skipping_agent_id);
-          }
+          trajectories_nr_state[skipping_agent_id][1] = state_nr; //number of state in Germany 
         }
         else if (facility_id_start == facility_id_end && category_id_start == category_id_end) { // same facility and category -> same location during the night
           x = facilityCoordinates_allCategories[category_id_end][facility_id_end][0]; 
           y = facilityCoordinates_allCategories[category_id_end][facility_id_end][1]; 
           state_nr = facilityLabels_allCategories_nr_day.at(category_id_end).at(facility_id_end);
           trajectories[skipping_agent_id][1] = std::vector<double>{x, y}; 
-          (*trajectories_nr_state)[skipping_agent_id][1] = state_nr; //number of state in Germany
-
-          int prev_state_nr = trajectories_nr_state_previous.at(skipping_agent_id).at(timestep_check);
-          if (prev_state_nr > -1 && prev_state_nr != state_nr) {
-            check_bounds(prev_state_nr, state_nr, corrected_step);
-            jump_matrix[corrected_step][prev_state_nr][state_nr] += 1;
-            jump_matrix_agent_IDs[corrected_step][prev_state_nr][state_nr].push_back(skipping_agent_id);
-          }
+          trajectories_nr_state[skipping_agent_id][1] = state_nr; //number of state in Germany
         }
         else { // commuting: compute location of agent at next_timestep_in_seconds by interpolating between the two activities at index end_index_agent_id and start_index_activity
           const auto& facilities_end = facilityCoordinates_allCategories.at(category_id_end).at(facility_id_end);
@@ -198,14 +166,7 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
           int state_nr_start = facilityLabels_allCategories_nr_day.at(category_id_start).at(facility_id_start); // in which state did the agent start his/her journey?
           int state_nr_end = facilityLabels_allCategories_nr_day.at(category_id_end).at(facility_id_end); 
           state_nr = in_which_state(state_nr_start, state_nr_end, t_start, t_end, t);
-          (*trajectories_nr_state)[skipping_agent_id][1] = state_nr; //number of state in Germany
-
-          int prev_state_nr = trajectories_nr_state_previous.at(skipping_agent_id).at(timestep_check);
-          if (prev_state_nr > -1 && prev_state_nr != state_nr) {
-            check_bounds(prev_state_nr, state_nr, corrected_step);
-            jump_matrix[corrected_step][prev_state_nr][state_nr] += 1;
-            jump_matrix_agent_IDs[corrected_step][prev_state_nr][state_nr].push_back(skipping_agent_id);
-          }
+          trajectories_nr_state[skipping_agent_id][1] = state_nr; //number of state in Germany
         }
       }
       added_extra_event = true;
@@ -225,45 +186,16 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
     int activity_type = row.at(1);
     int facility_id = row.at(3);
     int category_id = row.at(4);
-
-    // correct event locations in case it does not make sense
-    if (i+2 < dayData_size && agent_id == dayData.at(i+1).at(2) && activity_type == 1 && agent_id == dayData.at(i+2).at(2)) {
-      if (facility_id != dayData.at(i+1).at(3) || category_id != dayData.at(i+1).at(4)) { // does not make sense, activity should start and end at same location
-        dayData.at(i+2).at(3) = dayData.at(i+1).at(3);
-        dayData.at(i+2).at(4) = dayData.at(i+1).at(4);
-      }
-      else {
-        dayData.at(i+1).at(3) = dayData.at(i+2).at(3);
-        dayData.at(i+1).at(4) = dayData.at(i+2).at(4);
-      }
-    }
-    if (i+1 < dayData_size && agent_id == dayData.at(i+1).at(2) && activity_type == 0 && (facility_id != dayData.at(i+1).at(3) || category_id != dayData.at(i+1).at(4)) ) { // does not make sense, activity should start and end at same location
-      if (i+2 < dayData_size && agent_id == dayData.at(i+2).at(2)) {
-        if (facility_id != dayData.at(i+2).at(3) || category_id != dayData.at(i+2).at(4)) {
-          dayData.at(i+1).at(3) = facility_id;
-          dayData.at(i+1).at(4) = category_id;
-        }
-        else {
-          facility_id = dayData.at(i+1).at(3);
-          category_id = dayData.at(i+1).at(4);
-        }
-      }
-      else { // only two consecutive events left
-        dayData.at(i+1).at(3) = facility_id;
-        dayData.at(i+1).at(4) = category_id;
-      }
-    }
-
     if ((!event_of_last_agent) && last_event && (previous_person_id != agent_id)) { //previous_person_id != agent_id means no initial event was added for this person (agent_id) because there is only one event for this person (agent_id)!
       x = facilityCoordinates_allCategories[category_id][facility_id][0]; 
       y = facilityCoordinates_allCategories[category_id][facility_id][1]; 
       state_nr = facilityLabels_allCategories_nr_day.at(category_id).at(facility_id);
 
       trajectories[agent_id][0] = std::vector<double>{x, y};
-      (*trajectories_nr_state)[agent_id][0] = state_nr; //number of state in Germany 
+      trajectories_nr_state[agent_id][0] = state_nr; //number of state in Germany 
 
       trajectories[agent_id][1] = std::vector<double>{x, y}; 
-      (*trajectories_nr_state)[agent_id][1] = state_nr; //number of state in Germany 
+      trajectories_nr_state[agent_id][1] = state_nr; //number of state in Germany 
       continue;
     }
 
@@ -287,28 +219,14 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
         y = facilityCoordinates_allCategories[category_id_start][facility_id_start][1]; 
         state_nr = facilityLabels_allCategories_nr_day.at(category_id_start).at(facility_id_start);
         trajectories[previous_person_id][1] = std::vector<double>{x, y}; 
-        (*trajectories_nr_state)[previous_person_id][1] = state_nr; //number of state in Germany 
-
-        int prev_state_nr = trajectories_nr_state_previous.at(previous_person_id).at(timestep_check);
-        if (prev_state_nr > -1 && prev_state_nr != state_nr) { 
-          check_bounds(prev_state_nr, state_nr, corrected_step);
-          jump_matrix[corrected_step][prev_state_nr][state_nr] += 1;
-          jump_matrix_agent_IDs[corrected_step][prev_state_nr][state_nr].push_back(previous_person_id);
-        }
+        trajectories_nr_state[previous_person_id][1] = state_nr; //number of state in Germany 
       }
       else if (facility_id_start == facility_id_end && category_id_start == category_id_end) { // same facility and category -> same location during the night        
         x = facilityCoordinates_allCategories[category_id_end][facility_id_end][0]; 
         y = facilityCoordinates_allCategories[category_id_end][facility_id_end][1]; 
         state_nr = facilityLabels_allCategories_nr_day.at(category_id_end).at(facility_id_end);
         trajectories[previous_person_id][1] = std::vector<double>{x, y}; 
-        (*trajectories_nr_state)[previous_person_id][1] = state_nr; //number of state in Germany
-
-        int prev_state_nr = trajectories_nr_state_previous.at(previous_person_id).at(timestep_check);
-        if (prev_state_nr > -1 && prev_state_nr != state_nr) {
-          check_bounds(prev_state_nr, state_nr, corrected_step);
-          jump_matrix[corrected_step][prev_state_nr][state_nr] += 1;
-          jump_matrix_agent_IDs[corrected_step][prev_state_nr][state_nr].push_back(previous_person_id);
-        }
+        trajectories_nr_state[previous_person_id][1] = state_nr; //number of state in Germany
       }
       else { // commuting: compute location of agent at next_timestep_in_seconds by interpolating between the two activities at index end_index_agent_id and start_index_activity
         const auto& facilities_end = facilityCoordinates_allCategories.at(category_id_end).at(facility_id_end);
@@ -343,14 +261,7 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
         int state_nr_start = facilityLabels_allCategories_nr_day.at(category_id_start).at(facility_id_start); // in which state did the agent start his/her journey?
         int state_nr_end = facilityLabels_allCategories_nr_day.at(category_id_end).at(facility_id_end); 
         state_nr = in_which_state(state_nr_start, state_nr_end, t_start, t_end, t);
-        (*trajectories_nr_state)[previous_person_id][1] = state_nr; //number of state in Germany
-
-        int prev_state_nr = trajectories_nr_state_previous.at(previous_person_id).at(timestep_check);
-        if (prev_state_nr > -1 && prev_state_nr != state_nr) {
-          check_bounds(prev_state_nr, state_nr, corrected_step);
-          jump_matrix[corrected_step][prev_state_nr][state_nr] += 1;
-          jump_matrix_agent_IDs[corrected_step][prev_state_nr][state_nr].push_back(previous_person_id);
-        }
+        trajectories_nr_state[previous_person_id][1] = state_nr; //number of state in Germany
       }
     }
 
@@ -366,7 +277,7 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
         y = facilityCoordinates_allCategories[category_id][facility_id][1]; 
         state_nr = facilityLabels_allCategories_nr_day.at(category_id).at(facility_id);
         trajectories[agent_id][0] = std::vector<double>{x, y}; 
-        (*trajectories_nr_state)[agent_id][0] = state_nr; //number of state in Germany
+        trajectories_nr_state[agent_id][0] = state_nr; //number of state in Germany
       }
       else { // (time != timestep_in_seconds)
           if ((time > timestep_in_seconds) && (activity_type == 1)) { // activity end -> stays at same location
@@ -374,7 +285,7 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
             y = facilityCoordinates_allCategories[category_id][facility_id][1]; 
             state_nr = facilityLabels_allCategories_nr_day.at(category_id).at(facility_id);
             trajectories[agent_id][0] = std::vector<double>{x, y}; 
-            (*trajectories_nr_state)[agent_id][0] = state_nr; //number of state in Germany
+            trajectories_nr_state[agent_id][0] = state_nr; //number of state in Germany
           }
           else {
             int initial_activity_index = -1; 
@@ -416,7 +327,7 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
               y = facilityCoordinates_allCategories[category_idx_initial][facility_idx_initial][1]; 
               state_nr = facilityLabels_allCategories_nr_day.at(category_idx_initial).at(facility_idx_initial);
               trajectories[agent_id][0] = std::vector<double>{x, y}; 
-              (*trajectories_nr_state)[agent_id][0] = state_nr; //number of state in Germany
+              trajectories_nr_state[agent_id][0] = state_nr; //number of state in Germany
             }
             else if (dayData.at(initial_activity_index).at(1) == 0 && dayData.at(initial_activity_index).at(3) == dayData.at(next_index_activity).at(3) && dayData.at(initial_activity_index).at(4) == dayData.at(next_index_activity).at(4)) { // activity start and same location -> stays at same location
               int facility_idx_initial = dayData.at(initial_activity_index).at(3); //facility index
@@ -425,7 +336,7 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
               y = facilityCoordinates_allCategories[category_idx_initial][facility_idx_initial][1]; 
               state_nr = facilityLabels_allCategories_nr_day.at(category_idx_initial).at(facility_idx_initial);
               trajectories[agent_id][0] = std::vector<double>{x, y}; 
-              (*trajectories_nr_state)[agent_id][0] = state_nr; //number of state in Germany
+              trajectories_nr_state[agent_id][0] = state_nr; //number of state in Germany
             }
             else {
               if (next_index_activity == initial_activity_index) { // there is only one event -> initial_activity_index == i
@@ -433,7 +344,7 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
                 y = facilityCoordinates_allCategories[category_id][facility_id][1]; 
                 state_nr = facilityLabels_allCategories_nr_day.at(category_id).at(facility_id);
                 trajectories[agent_id][0] = std::vector<double>{x, y};
-                (*trajectories_nr_state)[agent_id][0] = state_nr; //number of state in Germany  
+                trajectories_nr_state[agent_id][0] = state_nr; //number of state in Germany  
               }
               else {
                 // compute location of agent at timestep_in_seconds by interpolating between the two activities at index initial_activity_index and next_index_activity
@@ -468,7 +379,7 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
                 int state_nr_start = facilityLabels_allCategories_nr_day.at(category_id_start).at(facility_id_start); // in which state did the agent start his/her journey?
                 int state_nr_end = facilityLabels_allCategories_nr_day.at(category_id_end).at(facility_id_end); 
                 state_nr = in_which_state(state_nr_start, state_nr_end, t_start, t_end, t);
-                (*trajectories_nr_state)[agent_id][0] = state_nr; //number of state in Germany  
+                trajectories_nr_state[agent_id][0] = state_nr; //number of state in Germany  
               }
             }      
           }
@@ -483,14 +394,7 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
       y = facilityCoordinates_allCategories[category_id][facility_id][1]; 
       state_nr = facilityLabels_allCategories_nr_day.at(category_id).at(facility_id);
       trajectories[agent_id][1] = std::vector<double>{x, y}; 
-      (*trajectories_nr_state)[agent_id][1] = state_nr; //number of state in Germany  
-
-      int prev_state_nr = trajectories_nr_state_previous.at(agent_id).at(timestep_check);
-      if (prev_state_nr > -1 && prev_state_nr != state_nr) { //(*trajectories_nr_state).at(agent_id).at(0) 
-        check_bounds(prev_state_nr, state_nr, corrected_step);
-        jump_matrix[corrected_step][prev_state_nr][state_nr] += 1;
-        jump_matrix_agent_IDs[corrected_step][prev_state_nr][state_nr].push_back(agent_id);
-      }
+      trajectories_nr_state[agent_id][1] = state_nr; //number of state in Germany  
     }
     else if ((time > next_timestep_in_seconds) && (!added_extra_event)) { // no event added yet for this agent besides the (artificial) event at time timestep_in_seconds (and next will be after next_timestep_in_seconds)
       added_extra_event = true;
@@ -500,14 +404,7 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
         state_nr = facilityLabels_allCategories_nr_day.at(category_id).at(facility_id);
 
         trajectories[agent_id][1] = std::vector<double>{x, y}; 
-        (*trajectories_nr_state)[agent_id][1] = state_nr; //number of state in Germany  
-
-        int prev_state_nr = trajectories_nr_state_previous.at(agent_id).at(timestep_check);
-        if (prev_state_nr > -1 && prev_state_nr != state_nr) {
-          check_bounds(prev_state_nr, state_nr, corrected_step);
-          jump_matrix[corrected_step][prev_state_nr][state_nr] += 1;
-          jump_matrix_agent_IDs[corrected_step][prev_state_nr][state_nr].push_back(agent_id);
-        }
+        trajectories_nr_state[agent_id][1] = state_nr; //number of state in Germany  
       }
       else { 
         int facility_id_end = facility_id;
@@ -559,135 +456,250 @@ std::tuple<std::vector<std::vector<std::vector<double>>>, std::vector<std::vecto
         int state_nr_start = facilityLabels_allCategories_nr_day.at(previous_event_category_id).at(previous_event_facility_id); // in which state did the agent start his/her journey?
         int state_nr_end = facilityLabels_allCategories_nr_day.at(category_id_end).at(facility_id_end); 
         state_nr = in_which_state(state_nr_start, state_nr_end, t_start, t_end, t);
-        (*trajectories_nr_state)[agent_id][1] = state_nr; //number of state in Germany 
-
-        int prev_state_nr = trajectories_nr_state_previous.at(agent_id).at(timestep_check); 
-        if (prev_state_nr > -1 && prev_state_nr != state_nr) {
-          check_bounds(prev_state_nr, state_nr, corrected_step);
-          jump_matrix[corrected_step][prev_state_nr][state_nr] += 1;
-          jump_matrix_agent_IDs[corrected_step][prev_state_nr][state_nr].push_back(agent_id);
-        }
+        trajectories_nr_state[agent_id][1] = state_nr; //number of state in Germany 
       }
     }
   }
-  return std::make_tuple(trajectories, *trajectories_nr_state); 
+  return std::make_tuple(trajectories, trajectories_nr_state); 
 }
 
+void create_jump_matrices(int dt_inv) {
+  std::vector<std::string> days_str_traj = {"wt", "sa", "so"};
+  int nbr_day_types = days_str_traj.size();
+  std::vector<std::string> days_str_jump = {"wt_wt", "wt_sa", "sa_so", "so_wt"};
+  int nbr_jump_matrices = days_str_jump.size();
 
-int get_nr_day(int week_day_) {
-  int nr_day;
-  if (week_day_ % 7 == 5) { // saturday
-    nr_day = 1;
+  std::vector<int> previous_day = {0, 0, 1, 2};
+  std::vector<int> current_day = {0, 1, 2, 0};
+
+  std::vector<std::vector<std::vector<std::vector<std::vector<int>>>>> jump_matrix_agent_IDs(nbr_jump_matrices, std::vector<std::vector<std::vector<std::vector<int>>>>(dt_inv, std::vector<std::vector<std::vector<int>>>(nbr_federal_states, std::vector<std::vector<int>>(nbr_federal_states))));
+
+  std::vector<gzFile> files(nbr_day_types, nullptr);
+  for (int nr_day=0; nr_day<nbr_day_types; nr_day++) {
+    std::string filename = "../../work/output/germany_trajectory_states_" + days_str_traj[nr_day] + addOn + "_dt_inv_" + std::to_string(dt_inv) + ".bin.gz";
+    files[nr_day] = gzopen(filename.c_str(), "rb");
+    if (!files[nr_day]) {
+      std::cerr << "Cannot open trajectory file: " << filename << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
   }
-  else if (week_day_ % 7 == 6) { // sunday
-    nr_day = 2;
+
+  int agent_id = 0;
+  std::vector<std::vector<int>> state_nr(nbr_day_types, std::vector<int>(dt_inv+1));
+  while (true) {
+    bool end_of_file = false;
+    for (int nr_day=0; nr_day<nbr_day_types; nr_day++) {
+      for (int step=0; step<=dt_inv; step++) {
+        uint8_t state;
+        int nbr_bytes = gzread(files[nr_day], &state, sizeof(state));
+        if (nbr_bytes == 0 && nr_day == 0 && step == 0) {
+          end_of_file = true;
+          break;
+        }
+        if (nbr_bytes != sizeof(state)) {
+          std::cerr << "Cannot read trajectory for agent " << agent_id << ", day " << nr_day << ", step " << step << std::endl;
+          std::exit(EXIT_FAILURE);
+        }
+        state_nr[nr_day][step] = state;
+      }
+      if (end_of_file) {
+        break;
+      }
+    }
+    if (end_of_file) {
+      break;
+    }
+
+    for (int idx=0; idx<nbr_jump_matrices; idx++) {
+      for (int step=0; step<dt_inv; step++) {
+        int prev_state_nr = state_nr[current_day[idx]][step];
+        if (step == 0) {
+          prev_state_nr = state_nr[previous_day[idx]][dt_inv];
+        }
+        int state = state_nr[current_day[idx]][step+1];
+        if (prev_state_nr != state) {
+          jump_matrix_agent_IDs[idx][step][prev_state_nr][state].push_back(agent_id);
+        }
+      }
+    }
+    agent_id++;
   }
-  else {
-    nr_day = 0;
+  for (int nr_day=0; nr_day<nbr_day_types; nr_day++) {
+    gzclose(files[nr_day]);
   }
-  return nr_day;
+  std::cout << "Total number of trajectories: " << agent_id << std::endl;
+
+  for (int idx=0; idx<nbr_jump_matrices; idx++) {
+    std::string filename_jump_agent_IDs = "../../work/input_data/global/germany_jump_matrix_agent_IDs_" + days_str_jump[idx] + addOn + "_dt_inv_" + std::to_string(dt_inv) + ".bin";
+    std::ofstream file(filename_jump_agent_IDs, std::ios::binary);
+    if (!file) {
+      std::cerr << "Cannot open output file: " << filename_jump_agent_IDs << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+
+    for (int step=0; step<dt_inv; step++) {
+      for (int state_1=0; state_1<nbr_federal_states; state_1++) {
+        for (int state_2=0; state_2<nbr_federal_states; state_2++) {
+          const auto& agent_IDs = jump_matrix_agent_IDs[idx][step][state_1][state_2];
+          int len = static_cast<int>(agent_IDs.size());
+          file.write(reinterpret_cast<const char*>(&len), sizeof(int));
+          if (len > 0) {
+            file.write(reinterpret_cast<const char*>(agent_IDs.data()), len*sizeof(int));
+          }
+        }
+      }
+    }
+    file.close();
+    std::cout << "Saved jump matrices for " << days_str_jump[idx] << std::endl;
+  }
 }
 
 int main(int argc, char *argv[]) {
-  int week_day = 6; //5; //0; // 
-  // 0: monday, 5: saturday, 6: sunday
+  std::string config_file;
+  for (int i = 1; i < argc; i++) {
+    std::string arg = argv[i];
 
-  int nr_day = get_nr_day(week_day);
-  initial_nr_day = nr_day;
-  std::cout << "nr_day " << nr_day << std::endl;
+    if (arg == "--config" && i + 1 < argc) {
+      config_file = argv[i+1];
+      i++;
+    }
+  }
 
+  if (config_file.empty()) {
+    std::cerr << "Missing --config argument" << std::endl;
+    return 1;
+  }
+
+  YAML::Node config = YAML::LoadFile(config_file);
+
+  addOn = config["addOn"].as<std::string>(); 
+  std::cout << "addOn: " << addOn << std::endl;
+
+  for (int i = 0; i < stateLabels.size(); i++) {
+    int model_index = config[stateLabels[i]].as<int>();
+    if (model_index == -1) { // state not considered in any model
+      continue;
+    }
+    if (model_index < 0 || model_index >= nbr_model_types) {
+        std::cerr << "Invalid model type for " << stateLabels[i] << ": " << model_index << std::endl;
+        return 1;
+    }
+    else {
+      std::cout << "state " << stateLabels[i] << " is assigned to model type " << model_index << std::endl;
+    }
+  } 
+
+  for (int model_type=0; model_type<nbr_model_types; model_type++) {
+    for (int state_idx=0; state_idx<stateIndices_all_models[model_type].size(); state_idx++) {
+      int bundesland = stateIndices_all_models[model_type][state_idx];
+      std::cout << "bundesland " << bundesland << ", model_type " << model_type << ", state_idx " << state_idx << std::endl;
+      model_type_of_domain[bundesland] = model_type;
+      local_index[bundesland] = state_idx;
+    }
+  }
+
+  //////////
   bool with_restriction = true; 
-
   double population_scale = 4.0;
   int dt_inv = 48; // 30 min
 
-  ABModel abm(population_scale, with_restriction, dt_inv); 
-  abm.readEventData(nr_day); 
-  abm.readFacilityCoordinates_allCategories();
-  abm.readFacilityCoordinates_home();
+  std::vector<std::string> days_str_traj = {"wt", "sa", "so"};
 
-  double dt = 1.0/dt_inv;
-  double T = 1.0;
-  double t_0 = 0.0;
-  int maxSteps = (T-t_0)*dt_inv; 
+  for (int nr_day=0; nr_day<nbr_day_types; nr_day++) {
+    initial_nr_day = nr_day;
+    std::cout << "nr_day " << nr_day << std::endl;
 
-  int nbr_trajectories = abm.nbr_trajectories;
-  std::cout << "total number of Trajectories: " << (nbr_trajectories) << std::endl;
+    ABModel abm(population_scale, with_restriction, dt_inv); 
+    abm.readEventData(nr_day); 
+    abm.readFacilityCoordinates_allCategories();
+    abm.readFacilityCoordinates_home();
 
-  std::vector<std::vector<std::vector<int>>> eventData = abm.eventData; //num Events, cols: time in seconds, activity type, person id, facility index (corresponding to all facilities), category index (corresponding to facility_categories)
-  std::vector<std::vector<std::vector<std::vector<double>>>> facilityCoordinates_allCategories = abm.facilityCoordinates_allCategories;
-  std::vector<std::unordered_map<int, int>> facilityCoordinates_home = abm.facilityCoordinates_home;
-  std::vector<std::vector<std::vector<int>>> facilityLabels_allCategories = abm.facilityLabels_allCategories;
+    int nbr_trajectories = abm.nbr_trajectories;
+    std::cout << "total number of Trajectories: " << nbr_trajectories << std::endl;
 
-  int steps_initial = 0;
+    const auto& eventData = abm.eventData; //num Events, cols: time in seconds, activity type, person id, facility index (corresponding to all facilities), category index (corresponding to facility_categories)
+    const auto& facilityCoordinates_allCategories = abm.facilityCoordinates_allCategories;
+    const auto& facilityCoordinates_home = abm.facilityCoordinates_home;
+    const auto& facilityLabels_allCategories = abm.facilityLabels_allCategories;
 
-  std::vector<std::vector<std::tuple<double, double, int>>> trajectories(nbr_trajectories, std::vector<std::tuple<double, double, int>>(maxSteps + 1, std::make_tuple(0.0, 0.0, 0)));
+    std::vector<std::vector<std::tuple<double, double, int>>> trajectories(nbr_trajectories, std::vector<std::tuple<double, double, int>>(dt_inv+1, std::make_tuple(0.0, 0.0, 0)));
 
-  std::vector<std::vector<std::vector<int>>> jump_matrix(dt_inv, std::vector<std::vector<int>>(nbr_federal_states, std::vector<int>(nbr_federal_states,0)));
-  std::vector<std::vector<std::vector<std::vector<int>>>> jump_matrix_agent_IDs(dt_inv, std::vector<std::vector<std::vector<int>>>(nbr_federal_states, std::vector<std::vector<int>>(nbr_federal_states)));
-  std::vector<std::vector<std::vector<double>>> trajectory_partial;
-  std::vector<std::vector<int>> trajectory_partial_nr_state;
-  std::tie(trajectory_partial, trajectory_partial_nr_state) = create_trajectories(nbr_trajectories, trajectory_partial_nr_state, eventData, facilityCoordinates_allCategories, facilityCoordinates_home, facilityLabels_allCategories,
-    dt_inv, steps_initial, nr_day, jump_matrix, jump_matrix_agent_IDs);
-
-  for (int agent_idx=0; agent_idx<nbr_trajectories; agent_idx++) {
-    std::get<0>(trajectories[agent_idx][0]) = trajectory_partial[agent_idx][0][0]; // x
-    std::get<1>(trajectories[agent_idx][0]) = trajectory_partial[agent_idx][0][1]; // y
-    std::get<2>(trajectories[agent_idx][0]) = trajectory_partial_nr_state[agent_idx][0]; // state
-
-    std::get<0>(trajectories[agent_idx][1]) = trajectory_partial[agent_idx][1][0]; // x
-    std::get<1>(trajectories[agent_idx][1]) = trajectory_partial[agent_idx][1][1]; // y
-    std::get<2>(trajectories[agent_idx][1]) = trajectory_partial_nr_state[agent_idx][1]; // state
-  }
-
-  for (int steps=1; steps<maxSteps; steps++) {
-    std::cout << "step " << steps << std::endl;
-    std::tie(trajectory_partial, trajectory_partial_nr_state) = create_trajectories(nbr_trajectories, trajectory_partial_nr_state, eventData, facilityCoordinates_allCategories, facilityCoordinates_home, facilityLabels_allCategories,
-      dt_inv, steps, nr_day, jump_matrix, jump_matrix_agent_IDs);
+    std::vector<std::vector<std::vector<double>>> trajectory_partial;
+    std::vector<std::vector<int>> trajectory_partial_nr_state;
+    std::tie(trajectory_partial, trajectory_partial_nr_state) = create_trajectories(nbr_trajectories, eventData, facilityCoordinates_allCategories, facilityCoordinates_home, facilityLabels_allCategories,
+      dt_inv, 0, nr_day);
 
     for (int agent_idx=0; agent_idx<nbr_trajectories; agent_idx++) {
-      std::get<0>(trajectories[agent_idx][steps+1]) = trajectory_partial[agent_idx][1][0]; //x
-      std::get<1>(trajectories[agent_idx][steps+1]) = trajectory_partial[agent_idx][1][1]; //y
-      std::get<2>(trajectories[agent_idx][steps+1]) = trajectory_partial_nr_state[agent_idx][1]; //state number
+      std::get<0>(trajectories[agent_idx][0]) = trajectory_partial[agent_idx][0][0]; // x
+      std::get<1>(trajectories[agent_idx][0]) = trajectory_partial[agent_idx][0][1]; // y
+      std::get<2>(trajectories[agent_idx][0]) = trajectory_partial_nr_state[agent_idx][0]; // state
+
+      std::get<0>(trajectories[agent_idx][1]) = trajectory_partial[agent_idx][1][0]; // x
+      std::get<1>(trajectories[agent_idx][1]) = trajectory_partial[agent_idx][1][1]; // y
+      std::get<2>(trajectories[agent_idx][1]) = trajectory_partial_nr_state[agent_idx][1]; // state
     }
-  }
 
-  std::vector<std::string> days_str = {"wt", "sa", "so"};
-  std::string filename = "../../work/output/germany_trajectories_" + days_str[nr_day] + "_dt_inv_" + std::to_string(dt_inv) + ".bin.gz";
-  gzFile outfile = gzopen(filename.c_str(), "wb");
-  for (const auto& agent : trajectories) {
-    for (const auto& entry : agent) {
-      float x = static_cast<float>(std::get<0>(entry));
-      float y = static_cast<float>(std::get<1>(entry));
-      uint8_t state = static_cast<uint8_t>(std::get<2>(entry));
-      gzwrite(outfile, &x, sizeof(x));
-      gzwrite(outfile, &y, sizeof(y));
-      gzwrite(outfile, &state, sizeof(state));
+    for (int steps=1; steps<dt_inv; steps++) {
+      std::cout << "step " << steps << std::endl;
+      std::tie(trajectory_partial, trajectory_partial_nr_state) = create_trajectories(nbr_trajectories, eventData, facilityCoordinates_allCategories, facilityCoordinates_home, facilityLabels_allCategories,
+        dt_inv, steps, nr_day);
+
+      for (int agent_idx=0; agent_idx<nbr_trajectories; agent_idx++) {
+        std::get<0>(trajectories[agent_idx][steps+1]) = trajectory_partial[agent_idx][1][0]; //x
+        std::get<1>(trajectories[agent_idx][steps+1]) = trajectory_partial[agent_idx][1][1]; //y
+        std::get<2>(trajectories[agent_idx][steps+1]) = trajectory_partial_nr_state[agent_idx][1]; //state number
+      }
     }
-  }
-  gzclose(outfile);
 
-  for (int j=0; j<trajectories[0].size(); j++) {
-    std::cout << std::get<0>(trajectories[trajectories.size()-2][j]) << ", " << std::get<1>(trajectories[trajectories.size()-2][j]) << std::endl;
-  }
-  std::cout << "jump_matrix[0][0][0] " << jump_matrix[0][0][0] << std::endl;
-  std::cout << "jump_matrix[jump_matrix.size()-1][nbr_federal_states-1][nbr_federal_states-1] " << jump_matrix[jump_matrix.size()-1][nbr_federal_states-1][nbr_federal_states-1] << std::endl;
-
-  std::string filename_jump_agent_IDs = "../../work/input_data/global/germany_jump_matrix_agent_IDs_" + days_str[nr_day] + addOn + "_dt_inv_" + std::to_string(dt_inv) + ".bin";
-  std::ofstream file(filename_jump_agent_IDs, std::ios::binary);
-  for (const auto& mat2d : jump_matrix_agent_IDs) {          // time step
-    for (const auto& row2d : mat2d) {                        // from-state
-      for (const auto& cell : row2d) {                       // to-state
-        int len = static_cast<int>(cell.size());
-        file.write(reinterpret_cast<const char*>(&len), sizeof(int));
-        if (len > 0) {
-            file.write(reinterpret_cast<const char*>(cell.data()), len * sizeof(int));
+    std::string filenameStates = "../../work/output/germany_trajectory_states_" + days_str_traj[nr_day] + addOn + "_dt_inv_" + std::to_string(dt_inv) + ".bin.gz";
+    gzFile outfileStates = gzopen(filenameStates.c_str(), "wb");
+    if (!outfileStates) {
+      std::cerr << "Cannot open trajectory file: " << filenameStates << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    for (const auto& agent : trajectories) {
+      for (const auto& entry : agent) {
+        uint8_t state = static_cast<uint8_t>(std::get<2>(entry));
+        if (gzwrite(outfileStates, &state, sizeof(state)) != sizeof(state)) {
+          std::cerr << "Error writing trajectory file: " << filenameStates << std::endl;
+          std::exit(EXIT_FAILURE);
         }
       }
     }
-  }
-  file.close();
+    if (gzclose(outfileStates) != Z_OK) {
+      std::cerr << "Error writing trajectory file: " << filenameStates << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
 
+    std::string filename = "../../work/output/germany_trajectories_" + days_str_traj[nr_day] + "_dt_inv_" + std::to_string(dt_inv) + ".bin.gz";
+    if (!std::filesystem::exists(filename)) {
+      gzFile outfile = gzopen(filename.c_str(), "wb");
+      if (!outfile) {
+        std::cerr << "Cannot open trajectory file: " << filename << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      for (const auto& agent : trajectories) {
+        for (const auto& entry : agent) {
+          float x = static_cast<float>(std::get<0>(entry));
+          float y = static_cast<float>(std::get<1>(entry));
+          if (gzwrite(outfile, &x, sizeof(x)) != sizeof(x) || gzwrite(outfile, &y, sizeof(y)) != sizeof(y)) {
+            std::cerr << "Error writing trajectory file: " << filename << std::endl;
+            std::exit(EXIT_FAILURE);
+          }
+        }
+      }
+      if (gzclose(outfile) != Z_OK) {
+        std::cerr << "Error writing trajectory file: " << filename << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      std::cout << "Saved trajectories for " << days_str_traj[nr_day] << std::endl;
+    }
+    else {
+      std::cout << "Coordinate trajectories already exist: " << filename << std::endl;
+    }
+  }
+
+  create_jump_matrices(dt_inv);
   std::cout << "done" << std::endl;
 }
 #endif

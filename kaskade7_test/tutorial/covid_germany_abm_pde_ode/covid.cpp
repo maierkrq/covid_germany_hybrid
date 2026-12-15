@@ -41,15 +41,21 @@
 
 #include <omp.h>
 
-using namespace Kaskade; 
-
-#include "covid-integrate.hh"
-#include "covid.hh"
-
 #include "io/readPoly.hh"
 #include "io/readPoly.cpp"
 
 #include <yaml-cpp/yaml.h>
+
+using namespace Kaskade; 
+
+#include "covid.hh"
+#include "model_setup.hh"
+
+#if USE_INOUTFLOW
+#include "covid-integrate_inOutflow.hh"
+#else
+#include "covid-integrate.hh"
+#endif
 
 template<typename T>
 struct Initial_1Value {
@@ -113,26 +119,32 @@ void delete_non_relevant_events(const std::vector<int>& no_coupling_abm_indices,
     auto& dayData = abm.eventData.at(nr_day);
     const auto& facilityLabels_allCategories_nr_day = abm.facilityLabels_allCategories.at(nr_day);
 
+    // read initial federal states from available data for closed ABM federal states
+    std::vector<int> initial_closed_state(abm.nbr_trajectories, -1);
+    for (int i=0; i<no_coupling_abm_indices.size(); i++) { 
+      int bundesland = no_coupling_abm_indices[i]; // global indices aka federal state indices
+      int state_ABM_idx = local_index[bundesland];
+      for (int agent_id : abm.all_initial_agent_ids.at(initial_nr_day).at(state_ABM_idx)) {
+        initial_closed_state.at(agent_id) = bundesland;
+      }
+    }
+
     std::size_t write_idx = 0;
-    int previous_agent_id = -1;
-    int initial_federal_state = -1;
     for (std::size_t read_idx = 0; read_idx < dayData.size(); read_idx++) {
       const auto& row = dayData[read_idx];
-
       int agent_id = row[2];
       int facility_id = row[3];
       int category_id = row[4];
       int federal_state = facilityLabels_allCategories_nr_day[category_id][facility_id];
+      int initial_state = initial_closed_state.at(agent_id);
 
       bool keep = true;
-      if (agent_id != previous_agent_id) {
-        initial_federal_state = federal_state;
-        previous_agent_id = agent_id;
-      } 
-      else if ((federal_state != initial_federal_state) && ((no_coupling_set.find(federal_state) != no_coupling_set.end()) || (no_coupling_set.find(initial_federal_state) != no_coupling_set.end()))) {
-          keep = false;
+      if (initial_state >= 0) { // agent was initially in closed fed state 
+        keep = (federal_state == initial_state); // allow events only within that state
       }
-
+      else { // initial_state == -1 means agent is allowed to move outside of initial_state
+        keep = (no_coupling_set.count(federal_state) == 0); // allow events only outside closed federal states
+      }
       if (keep) {
         if (write_idx != read_idx) {
           dayData[write_idx] = std::move(dayData[read_idx]);
@@ -146,6 +158,8 @@ void delete_non_relevant_events(const std::vector<int>& no_coupling_abm_indices,
 }
 
 int main(int argc, char *argv[]) {
+  std::cout << "USE_INOUTFLOW: " << USE_INOUTFLOW << std::endl;
+
   std::string config_file;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -162,6 +176,23 @@ int main(int argc, char *argv[]) {
   }
 
   YAML::Node config = YAML::LoadFile(config_file);
+
+  addOn = config["addOn"].as<std::string>(); 
+  std::cout << "addOn: " << addOn << std::endl;
+
+  no_coupling_state = config["no_coupling_state"].as<std::string>(); 
+  std::cout << "no_coupling_state: " << no_coupling_state << std::endl;
+
+  bool all_closed = config["all_closed"].as<bool>(); 
+  std::cout << "all_closed: " << all_closed << std::endl;
+
+  if (USE_INOUTFLOW) {
+    inflow_outflow_federal_state = config["inflow_outflow_federal_state"].as<std::string>();
+    std::cout << "inflow_outflow_federal_state: " << inflow_outflow_federal_state << std::endl;
+  }
+  else {
+    inflow_outflow_federal_state = "";
+  }
 
   for (int i = 0; i < stateLabels.size(); i++) {
     int model_index = config[stateLabels[i]].as<int>();
@@ -206,20 +237,18 @@ int main(int argc, char *argv[]) {
 
   int dt_inv = 48;
   
-  bool with_restriction = true; //false;
+  bool with_restriction = true; //false; //
 
   int week_day = 0; // Monday, 2nd March, 2020 
-  //6; // Sunday 
   int nr_day = get_nr_day(week_day);
   initial_nr_day = nr_day;
   initial_week_day = week_day;
 
-  std::string no_coupling_state = ""; //"Berlin"; //"Nordrhein-Westfalen"; //
   std::vector<std::vector<bool>> with_coupling_states(nbr_model_types);
   for (int model_type=0; model_type<nbr_model_types; model_type++) {
     with_coupling_states[model_type].resize(stateLabels_all_models[model_type].size());
     for (int state_idx=0; state_idx<stateLabels_all_models[model_type].size(); state_idx++) {
-      if (stateLabels_all_models[model_type][state_idx] == no_coupling_state) {
+      if (all_closed || stateLabels_all_models[model_type][state_idx] == no_coupling_state) {
         with_coupling_states[model_type][state_idx] = false;
       }
       else {
@@ -240,8 +269,7 @@ int main(int argc, char *argv[]) {
   }
 
   // 0: coarsest, 1: coarse, 2: fine, 3: finer(, 4: finest)
-  std::vector<int> coarsity_PDEs(nr_PDE_states, 0); 
-
+  std::vector<int> coarsity_PDEs(nr_PDE_states, 0);
   std::vector<std::string> coarsity_str_PDEs;
   for (auto const& coarsity : coarsity_PDEs) {
     if (coarsity == 0) {
@@ -263,6 +291,7 @@ int main(int argc, char *argv[]) {
       std::cout << "Invalid coarsity level" << std::endl;
       std::exit(EXIT_FAILURE);
     }
+    std::cout << "coarsity level " << std::to_string(coarsity) << std::endl;
   }
 
   double population_scale = 4.0;
@@ -310,6 +339,7 @@ int main(int argc, char *argv[]) {
     total_initial_population += population[ode_idx].at(state_ODE_idx);
     std::cout << std::scientific << std::setprecision(8) << "population " << stateLabels_ODE.at(state_ODE_idx) << " " << population[ode_idx].at(state_ODE_idx) << std::endl;
   }
+  std::cout << "total initial population " << total_initial_population << std::endl;
 
   if (nr_ABM_states > 0) {
     // check if we consider ABM federal states with no transitions into or out of the respective area
@@ -322,8 +352,9 @@ int main(int argc, char *argv[]) {
         std::cout << "ABM index excluded from coupling " << stateIndices_ABM.at(state_ABM_idx) << std::endl;
       }
     }
+
     if (no_coupling_abm) {
-      for (int run = initial_run; run < maxRun; run++) {
+      for (int run = 0; run < maxRun-initial_run; run++) {
         std::cout << "dayData size before " << all_abms[run].eventData.at(nr_day).size() << std::endl;
         delete_non_relevant_events(no_coupling_abm_indices, all_abms[run]);
         std::cout << "dayData size after  " << all_abms[run].eventData.at(nr_day).size() << std::endl;
@@ -342,12 +373,6 @@ int main(int argc, char *argv[]) {
     grad_V_PDE.push_back(readGradient(filename_grad_V));
   }
 
-  // std::vector<std::vector<std::vector<double>>> diseaseStatus_all;
-  // for (int state_idx=0; state_idx<nbr_domains; state_idx++) {
-  //   std::string filename = stateLabels[state_idx];
-  //   std::vector<std::vector<double>> diseaseStatus = readTargetData(filename);
-  //   diseaseStatus_all.push_back(diseaseStatus);
-  // }
   std::vector<std::vector<std::vector<double>>> diseaseStatus_all(nbr_federal_states);
   int nbrDays;
   for (int model_type = 0; model_type < nbr_model_types; model_type++) {
@@ -373,7 +398,7 @@ int main(int argc, char *argv[]) {
         exposed[run][idx_i][model_type].resize(stateLabels_all_models[model_type].size());
         recovered[run][idx_i][model_type].resize(stateLabels_all_models[model_type].size());
         for (int state_idx=0; state_idx<stateLabels_all_models[model_type].size(); state_idx++) {
-          exposed[run][idx_i][model_type][state_idx] = diseaseStatus_all[stateIndices_all_models[model_type][state_idx]][shift_days+idx_i][0]/population_scale; // 25% population: we model only a quarter of the population but data is given for the whole population
+          exposed[run][idx_i][model_type][state_idx] = diseaseStatus_all[stateIndices_all_models[model_type][state_idx]][shift_days+idx_i][0]/population_scale; // 25% population: we model only a quarter of the population but data is given for the whole population          
           recovered[run][idx_i][model_type][state_idx] = diseaseStatus_all[stateIndices_all_models[model_type][state_idx]][shift_days+idx_i][1]/population_scale; 
           susceptibles[run][idx_i][model_type][state_idx] = population[model_type][state_idx] - exposed[run][idx_i][model_type][state_idx] - recovered[run][idx_i][model_type][state_idx];
         }
@@ -400,8 +425,8 @@ int main(int argc, char *argv[]) {
 
   boost::timer::cpu_timer totalTimer;
 
-  //0: less output, no file saving; 1: more output, file savings without agents position and health states, 2: more output, all file savings
   int verbosity = config["verbosity"].as<int>();
+  std::cout << "verbosity " << verbosity << std::endl;
 
   int const dim = 2;
   DirectType directType = DirectType::MUMPS; 
@@ -420,14 +445,15 @@ int main(int argc, char *argv[]) {
   double correction_term_ODE = 5.0e+1; 
 
   // baseline scenario and Berlin as ABM: correction terms 
-  std::vector<int> correction_term_apply_ABM(nr_ABM_states,0); 
-  std::vector<int> correction_term_apply_PDE(nr_PDE_states,0);
+  std::vector<int> correction_term_apply_ABM(nr_ABM_states,-10);
+  std::vector<int> correction_term_apply_PDE(nr_PDE_states,40);
   std::vector<int> correction_term_apply_ODE(nr_ODE_states,100);
 
   // // scenario Berlin as ODE: correction terms
-  // std::vector<int> correction_term_apply_ABM(nr_ABM_states,0); 
-  // std::vector<int> correction_term_apply_PDE(nr_PDE_states,0);
-  // std::vector<int> correction_term_apply_ODE = {100,100,100,100,100,0}; 
+  // std::vector<int> correction_term_apply_ABM(nr_ABM_states,-10); 
+  // std::vector<int> correction_term_apply_PDE(nr_PDE_states,40);
+  // std::vector<int> correction_term_apply_ODE = {100,100,100,100,100,40}; 
+
 
   if ((int)correction_term_apply_ABM.size() != nr_ABM_states || (int)correction_term_apply_PDE.size() != nr_PDE_states || (int)correction_term_apply_ODE.size() != nr_ODE_states) {
     std::cerr << "Error: size of correction_term_apply != number of states for that model type";
@@ -435,9 +461,10 @@ int main(int argc, char *argv[]) {
   }
 
   int correction_step = 0;
+  std::string correction_step_str = std::to_string(correction_step);
   
   for (int optimization_run=0; optimization_run<1; optimization_run++) { //100
-    std::string sub_folder = "../../work/output/output_data_optim_" + std::to_string(correction_step) + "/graph_abm_pde_ode";
+    std::string sub_folder = "../../work/output/output_data_optim_" + correction_step_str + "/graph_abm_pde_ode";
     std::filesystem::create_directories(sub_folder);
 
     // print all correction terms:
@@ -446,6 +473,7 @@ int main(int argc, char *argv[]) {
       std::cout << correction_term_apply_ABM.at(state_ABM_idx) << ", ";
     }
     std::cout << std::endl;
+    std::cout << "Notice: negative values may be subject to changes." << std::endl;
 
     std::cout << "correction terms PDE:" << std::endl;
     for (int state_PDE_idx = 0; state_PDE_idx < nr_PDE_states; state_PDE_idx++) {
@@ -480,11 +508,16 @@ int main(int argc, char *argv[]) {
     std::vector<double> param_abms(nr_ABM_states);
     for (int state_ABM_idx=0; state_ABM_idx<nr_ABM_states; state_ABM_idx++) {
       param_abms.at(state_ABM_idx) = 1.7e-5 * (betaFactor + correction_term_apply_ABM.at(state_ABM_idx) * correction_term_ABM);
+      if (param_abms.at(state_ABM_idx) < 0.0) {
+        param_abms.at(state_ABM_idx) = 0.0;
+        correction_term_apply_ABM.at(state_ABM_idx) = -int(betaFactor/correction_term_ABM + 0.01);
+        std::cout << "Negative ABM infection rate for " << stateLabels_ABM.at(state_ABM_idx) << ". Setting it to zero. Effectively, the ABM correction term changes to " << correction_term_apply_ABM.at(state_ABM_idx) << std::endl;
+      }
     }
 
     double sigma = 1.0/3.5, gamma = 1.0/2, eta = 1.0/4, kappa = 1.0, eta_c = 1.0/21, phi_i = 1.0/4, phi_sy = 1.0/8, phi_h = 1.0/14, phi_hc = 1.0/7;
 
-    double landscape_scale = 1e-14;
+    double landscape_scale = 1e-14; // 1e-14 * 1e+8 = 1e-6
     double D_scale = 1.0e+8;
 
     std::vector<double> D(nbr_time_intervals);
@@ -493,9 +526,9 @@ int main(int argc, char *argv[]) {
     // scale V and grad_V
     for (int state_PDE_idx=0; state_PDE_idx<nr_PDE_states; state_PDE_idx++) {
       for (int i=0; i<V_PDE.at(state_PDE_idx).size(); i++) { // grid nodes
-        V_PDE.at(state_PDE_idx)[i] *= landscape_scale;
-        grad_V_PDE.at(state_PDE_idx)[i][0] *= landscape_scale;
-        grad_V_PDE.at(state_PDE_idx)[i][1] *= landscape_scale;
+        V_PDE.at(state_PDE_idx)[i] *= 2 * landscape_scale; // "2" corrects the scaling of the landscape 
+        grad_V_PDE.at(state_PDE_idx)[i][0] *= 2 * landscape_scale;
+        grad_V_PDE.at(state_PDE_idx)[i][1] *= 2 * landscape_scale;
       }
     }
 
@@ -574,16 +607,14 @@ int main(int argc, char *argv[]) {
 
     for (int i = 0; i < nr_PDE_states; i++) {
       if ((int)V_PDE[i].size() != nbr_points_PDE[i]) {
-        std::cerr << "Mismatch V: " << stateLabels_PDE[i]
+        std::cout << "Mismatch V: " << stateLabels_PDE[i]
                   << " V=" << V_PDE[i].size()
-                  << " npoints=" << nbr_points_PDE[i] << "\n";
-        std::abort();
+                  << " npoints=" << nbr_points_PDE[i] << std::endl;
       }
       if ((int)grad_V_PDE[i].size() != nbr_points_PDE[i]) {
-        std::cerr << "Mismatch grad_V: " << stateLabels_PDE[i]
+        std::cout << "Mismatch grad_V: " << stateLabels_PDE[i]
                   << " gradV=" << grad_V_PDE[i].size()
-                  << " npoints=" << nbr_points_PDE[i] << "\n";
-        std::abort();
+                  << " npoints=" << nbr_points_PDE[i] << std::endl;
       }
     }
 
@@ -664,10 +695,8 @@ int main(int argc, char *argv[]) {
     std::vector<std::vector<std::unordered_map<int,int>>> agentID_healthStatus_all_runs(maxRun - initial_run);
     std::vector<std::vector<int>> agent_IDs_in_ABM_all_runs(maxRun - initial_run); 
 
-    std::string filename_duration = "../../work/output/output_data_optim_" + std::to_string(correction_step) + "/duration.txt";
-    {
-        std::ofstream file_duration(filename_duration, std::ios::trunc);
-    }
+    std::string filename_duration = "../../work/output/output_data_optim_" + correction_step_str + "/duration.txt";
+    std::ofstream file_duration(filename_duration, std::ios::trunc);
 
     double t_0, T;
     T = T_vec[0]; 
@@ -744,8 +773,8 @@ int main(int argc, char *argv[]) {
       
       std::tie(agentID_healthStatus_all_runs[run-initial_run], agent_IDs_in_ABM_all_runs[run-initial_run]) = 
       integrate( 
-        gridManagers_PDE, equations, varSetDesc_PDE, 
-        dt_inv, population_scale, gen_local, correction_step,
+        gridManagers_PDE, equations, varSetDesc_PDE, coarsity_str_PDEs,
+        dt_inv, population_scale, gen_local, correction_step_str,
         week_day_local, T, t_0, maxSteps, extrapolOrder,
         x_PDE_all_runs[run-initial_run], x_ODE_all_runs[run-initial_run], all_abms[run-initial_run], param_abms, params_ODEs,
         run, initial_run, with_coupling_states,
@@ -775,7 +804,7 @@ int main(int argc, char *argv[]) {
     std::vector<std::vector<double>> avg_result_days_ABM(nr_ABM_states,std::vector<double>(days, 0.0));
     for (int run=initial_run; run<maxRun; run++) {
       for (int state_ABM_idx = 0; state_ABM_idx < nr_ABM_states; state_ABM_idx++) {
-        std::string filename_result_ABM = "../../work/output/output_data_optim_" + std::to_string(correction_step) + "/result_ABM_0_" + std::to_string(run) + "_" + stateLabels_ABM.at(state_ABM_idx) + ".txt";
+        std::string filename_result_ABM = "../../work/output/output_data_optim_" + correction_step_str + "/result_ABM_0_" + std::to_string(run) + "_" + stateLabels_ABM.at(state_ABM_idx) + ".txt";
         std::ifstream file(filename_result_ABM);
         if (!file) {
           throw std::runtime_error("Missing file: " + filename_result_ABM);
@@ -804,7 +833,7 @@ int main(int argc, char *argv[]) {
     // read target data 
     std::vector<std::vector<double>> target_ABM_loaded(nr_ABM_states);
     for (int state_ABM_idx = 0; state_ABM_idx < nr_ABM_states; state_ABM_idx++) {
-      std::string filename_target_ABM = "../../work/output/output_data_optim_" + std::to_string(correction_step) + "/target_ABM_0_" + stateLabels_ABM.at(state_ABM_idx) + ".txt";
+      std::string filename_target_ABM = "../../work/output/output_data_optim_" + correction_step_str + "/target_ABM_0_" + stateLabels_ABM.at(state_ABM_idx) + ".txt";
 
       std::ifstream file(filename_target_ABM);
       double val;
@@ -833,7 +862,7 @@ int main(int argc, char *argv[]) {
     std::vector<std::vector<double>> avg_result_days_PDE(nr_PDE_states,std::vector<double>(days, 0.0));
     for (int run=initial_run; run<maxRun; run++) {
       for (int state_PDE_idx = 0; state_PDE_idx < nr_PDE_states; state_PDE_idx++) {
-        std::string filename_result_PDE = "../../work/output/output_data_optim_" + std::to_string(correction_step) + "/result_PDE_0_" + std::to_string(run) + "_" + stateLabels_PDE.at(state_PDE_idx) + ".txt";
+        std::string filename_result_PDE = "../../work/output/output_data_optim_" + correction_step_str + "/result_PDE_0_" + std::to_string(run) + "_" + stateLabels_PDE.at(state_PDE_idx) + ".txt";
         std::ifstream file(filename_result_PDE);
         if (!file) {
           throw std::runtime_error("Missing file: " + filename_result_PDE);
@@ -862,7 +891,7 @@ int main(int argc, char *argv[]) {
     // read target data 
     std::vector<std::vector<double>> target_PDE_loaded(nr_PDE_states);
     for (int state_PDE_idx = 0; state_PDE_idx < nr_PDE_states; state_PDE_idx++) {
-      std::string filename_target_PDE = "../../work/output/output_data_optim_" + std::to_string(correction_step) + "/target_PDE_0_" + stateLabels_PDE.at(state_PDE_idx) + ".txt";
+      std::string filename_target_PDE = "../../work/output/output_data_optim_" + correction_step_str + "/target_PDE_0_" + stateLabels_PDE.at(state_PDE_idx) + ".txt";
 
       std::ifstream file(filename_target_PDE);
       double val;
@@ -891,7 +920,7 @@ int main(int argc, char *argv[]) {
     std::vector<std::vector<double>> avg_result_days_ODE(nr_ODE_states,std::vector<double>(days, 0.0));
     for (int run=initial_run; run<maxRun; run++) {
       for (int state_ODE_idx = 0; state_ODE_idx < nr_ODE_states; state_ODE_idx++) {
-        std::string filename_result_ODE = "../../work/output/output_data_optim_" + std::to_string(correction_step) + "/result_ODE_0_" + std::to_string(run) + "_" + stateLabels_ODE.at(state_ODE_idx) + ".txt";
+        std::string filename_result_ODE = "../../work/output/output_data_optim_" + correction_step_str + "/result_ODE_0_" + std::to_string(run) + "_" + stateLabels_ODE.at(state_ODE_idx) + ".txt";
         std::ifstream file(filename_result_ODE);
 
         if (!file) {
@@ -921,7 +950,7 @@ int main(int argc, char *argv[]) {
     // read target data 
     std::vector<std::vector<double>> target_ODE_loaded(nr_ODE_states);
     for (int state_ODE_idx = 0; state_ODE_idx < nr_ODE_states; state_ODE_idx++) {
-      std::string filename_target_ODE = "../../work/output/output_data_optim_" + std::to_string(correction_step) + "/target_ODE_0_" + stateLabels_ODE.at(state_ODE_idx) + ".txt";
+      std::string filename_target_ODE = "../../work/output/output_data_optim_" + correction_step_str + "/target_ODE_0_" + stateLabels_ODE.at(state_ODE_idx) + ".txt";
 
       std::ifstream file(filename_target_ODE);
       double val;
@@ -946,7 +975,7 @@ int main(int argc, char *argv[]) {
       }
     }
     avg_error_germany /= (nbr_domains*days);
-    std::cout << "average error in Germany for correction step " << std::to_string(correction_step) << ": " << avg_error_germany << std::endl;
+    std::cout << "average error in Germany for correction step " << correction_step_str << ": " << avg_error_germany << std::endl;
 
     correction_step++;
   } //end for optimization_run

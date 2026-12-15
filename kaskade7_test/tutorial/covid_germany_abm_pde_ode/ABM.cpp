@@ -21,8 +21,6 @@
 #include <cstdint>
 #include <zlib.h>
 
-#include "model_setup.cpp"
-
 int in_which_state(int state_nr_start, int state_nr_end, int t_start, int t_end, int t) {
     int state_nr;
     bool is_non_abm_start = (model_type_of_domain[state_nr_start] != abm_idx); 
@@ -80,11 +78,18 @@ public:
     std::vector<int> day_shift_mask_wearing_all;
 
     std::vector<std::vector<double>> activityChangePercentage;
+    int last_activity_reduction_day = -1;
+    std::vector<bool> reduced_activities;
+
     std::vector<std::vector<std::vector<std::vector<double>>>> facilityCoordinates_allCategories;
     std::vector<std::vector<std::vector<int>>> facilityLabels_allCategories; 
     std::vector<std::unordered_map<int, int>> facilityCoordinates_home;
 
     std::vector<std::vector<std::vector<int>>> eventData; 
+    int restricted_nr_day = -1;
+    std::vector<bool> previous_closed_states;
+    std::vector<std::tuple<std::size_t, int, int>> modified_event_locations;
+
     std::vector<std::vector<std::vector<std::vector<int>>>> jump_matrix;
     std::vector<std::vector<std::vector<std::vector<std::vector<int>>>>> germany_jump_matrix_agent_IDs;
 
@@ -100,7 +105,7 @@ public:
         "educ_other", "educ_kiga", "visit", "educ_secondary", "educ_primary", "educ_tertiary"
     };
 
-    std::vector<std::string> days_str = {"wt", "sa", "so"};
+    std::vector<std::string> days_str_jump = {"wt_wt", "wt_sa", "sa_so", "so_wt"};
 
     void setLeavingNumberOfPeople() {
         std::string population_scale_str;
@@ -111,19 +116,20 @@ public:
             population_scale_str = "4";
         }
         
-        jump_matrix.resize(nbr_day_types);
-        germany_jump_matrix_agent_IDs.resize(nbr_day_types);
-        for (int nr_day=0; nr_day<nbr_day_types; nr_day++) {
-            std::string filename = "../../work/input_data/global/germany_jump_matrix_agent_IDs_" + days_str[nr_day] + addOn + "_dt_inv_" + std::to_string(dt_inv) + ".bin";
+        int nbr_jump_matrices = days_str_jump.size();
+        jump_matrix.resize(nbr_jump_matrices);
+        germany_jump_matrix_agent_IDs.resize(nbr_jump_matrices);
+        for (int nr_day_jump=0; nr_day_jump<nbr_jump_matrices; nr_day_jump++) {
+            std::string filename = "../../work/input_data/global/germany_jump_matrix_agent_IDs_" + days_str_jump[nr_day_jump] + addOn + "_dt_inv_" + std::to_string(dt_inv) + ".bin";
             std::cout << filename << std::endl;
             std::ifstream file(filename, std::ios::binary);
             if (!file) {
                 std::cerr << "Fehler beim Öffnen der Datei " << filename << std::endl;
-                return; 
+                std::exit(EXIT_FAILURE);
             }
             
-            jump_matrix[nr_day].resize(dt_inv, std::vector<std::vector<int>>(nbr_federal_states, std::vector<int>(nbr_federal_states))); 
-            germany_jump_matrix_agent_IDs[nr_day].resize(dt_inv, std::vector<std::vector<std::vector<int>>>(nbr_federal_states, std::vector<std::vector<int>>(nbr_federal_states))); 
+            jump_matrix[nr_day_jump].resize(dt_inv, std::vector<std::vector<int>>(nbr_federal_states, std::vector<int>(nbr_federal_states))); 
+            germany_jump_matrix_agent_IDs[nr_day_jump].resize(dt_inv, std::vector<std::vector<std::vector<int>>>(nbr_federal_states, std::vector<std::vector<int>>(nbr_federal_states))); 
             int nbr_agent_IDs, agent_ID;
             for (std::size_t t = 0; t < dt_inv; t++) {
                 if (t<=1) {
@@ -132,12 +138,20 @@ public:
                 for (int state_1 = 0; state_1 < nbr_federal_states; state_1++) {
                     for (int state_2 = 0; state_2 < nbr_federal_states; state_2++) {
                         file.read(reinterpret_cast<char*>(&nbr_agent_IDs), sizeof(int));
-                        jump_matrix[nr_day][t][state_1][state_2] = nbr_agent_IDs;
-                        germany_jump_matrix_agent_IDs[nr_day][t][state_1][state_2].resize(nbr_agent_IDs);
+                        if (!file || nbr_agent_IDs < 0) {
+                            std::cerr << "Fehler beim Lesen der Datei " << filename << std::endl;
+                            std::exit(EXIT_FAILURE);
+                        }
+                        jump_matrix[nr_day_jump][t][state_1][state_2] = nbr_agent_IDs;
+                        germany_jump_matrix_agent_IDs[nr_day_jump][t][state_1][state_2].resize(nbr_agent_IDs);
 
                         for (int nbr_agent_ID=0; nbr_agent_ID<nbr_agent_IDs; nbr_agent_ID++) {
                             file.read(reinterpret_cast<char*>(&agent_ID), sizeof(int)); 
-                            germany_jump_matrix_agent_IDs[nr_day][t][state_1][state_2][nbr_agent_ID] = agent_ID;
+                            if (!file) {
+                                std::cerr << "Fehler beim Lesen der Datei " << filename << std::endl;
+                                std::exit(EXIT_FAILURE);
+                            }
+                            germany_jump_matrix_agent_IDs[nr_day_jump][t][state_1][state_2][nbr_agent_ID] = agent_ID;
                         }
                         if (t<=1) {
                             std::cout << nbr_agent_IDs << " ";
@@ -175,7 +189,7 @@ public:
         const int cols = 5; // time in seconds, activity type, person id, facility index (corresponding to facility coordinates of that category), category index (corresponding to facility_categories)
         for (int nr_day=init_nr_day; nr_day<init_nr_day+total_nr_days; nr_day++) {
             std::cout << "trying to read file with nr_day " << nr_day << std::endl;
-            std::string filename = "../../work/input_data/global/germany_event_data_" + std::to_string(nr_day) + "_" + population_scale_str + ".bin.gz";
+            std::string filename = "../../work/input_data/global/germany_event_data_" + std::to_string(nr_day) + "_" + population_scale_str + "_consistent.bin.gz";
             gzFile file = gzopen(filename.c_str(), "rb");
             if (!file) {
                 std::cerr << "Fehler beim Öffnen der Datei " << filename << std::endl;
@@ -437,6 +451,7 @@ public:
                 fileTotalNumbers.close();
             } else {
                 std::cerr << "Error opening the file " << filenameTotalNumbers << std::endl;
+                return;
             }
 
             std::string filename = "../../work/input_data/global/germany_agent_id_t_0_in_ABM_" + std::to_string(nr_day) + "_" + population_scale_str + "_all_fed_states.bin";
@@ -452,6 +467,7 @@ public:
                 file.close();
             } else {
                 std::cerr << "Error opening the file " << filename << std::endl;
+                return;
             }
         }
     }
@@ -497,7 +513,7 @@ public:
     }    
 
     std::tuple< int, std::unordered_map<int, int>, std::unordered_map<int, int> > filter_event_data(const std::vector<int>& initial_agent_ids, std::vector<std::vector<int>>& filtered_event_data,
-                                                                                std::ranlux24_base& gen_local, int step, int nr_day, int verbosity) {
+                                                                                std::ranlux24_base& gen_local, int step, int nr_day, int verbosity, const std::vector<std::vector<bool>>& with_coupling_states, const std::vector<std::unordered_map<int, int>>& agentID_healthStatus_map) {
         double dt = 1.0/dt_inv;
 
         std::vector<int> day_shift_edu_lockdown_all(nbr_federal_states, dt * step + 1); // no lockdown. if with_restriction -> overwrite!
@@ -515,10 +531,9 @@ public:
             }
         }
 
-        std::vector<std::vector<std::vector<double>>> facilityCoordinates_allCategories_nr_day = facilityCoordinates_allCategories.at(nr_day);
-        std::unordered_map<int, int> facilityCoordinates_home_nr_day = facilityCoordinates_home.at(nr_day);
-        auto& dayData = eventData.at(nr_day);
-        std::vector<std::vector<int>> facilityLabels_allCategories_nr_day = facilityLabels_allCategories.at(nr_day);
+        const auto& facilityCoordinates_home_nr_day = facilityCoordinates_home.at(nr_day);
+        const auto& dayData = eventData.at(nr_day);
+        const auto& facilityLabels_allCategories_nr_day = facilityLabels_allCategories.at(nr_day);
 
         std::unordered_map<int, int> agentID_location_commuting_start, agentID_location_commuting_end;
         std::unordered_map<int, int> map_agent_id_idx_first_event_data;
@@ -544,6 +559,36 @@ public:
         }
 
         std::uniform_real_distribution<> dis(0, 1); 
+
+        // decide once per simulation day which activities are reduced
+        int current_day = step / dt_inv;
+        if (last_activity_reduction_day != current_day) {
+            reduced_activities.assign(dayData_size, false);
+            if (with_restriction) {
+                double probability_notAtHome = -activityChangePercentage.at(current_day).at(1)/100.0;
+
+                if (probability_notAtHome > 0) {
+                    for (int i=0; i<dayData_size; i++) {
+                        const auto& event = dayData.at(i);
+                        if (event.at(4) == 0 || event.at(1) == 1) { // event category is home or activity ends
+                            continue;
+                        }
+
+                        bool remove_activity = (dis(gen_local) <= probability_notAtHome);
+                        reduced_activities.at(i) = remove_activity;
+
+                        // apply the same decision to the corresponding end event
+                        if (i+1 < dayData_size) {
+                            const auto& next_event = dayData.at(i+1);
+                            if (next_event.at(2) == event.at(2) && next_event.at(1) == 1 && next_event.at(3) == event.at(3) && next_event.at(4) == event.at(4)) { //  same agent id and activity ends and next event has the same facility (category) 
+                                reduced_activities.at(i+1) = remove_activity; // either stays or goes, same as activity start
+                            }
+                        }
+                    }
+                }
+            }
+            last_activity_reduction_day = current_day;
+        }
 
         bool previous_event_ignored = false;
         bool last_event = false;
@@ -593,22 +638,49 @@ public:
 
             while ((!event_of_last_agent) && (agent_id > initial_agent_ids.at(idx_initial_agents))) { // do not skip agent without event data (always at home) 
                 int skipping_agent_id = initial_agent_ids.at(idx_initial_agents);
-                if (row_idx >= 1 && filtered_event_data.at(row_idx-1).at(2) != skipping_agent_id) { // no event added yet for this agent
-                    auto it = facilityCoordinates_home_nr_day.find(skipping_agent_id);
-                    int facility_id_skipping_agent = it->second;
+                if (row_idx == 0 || filtered_event_data.at(row_idx-1).at(2) != skipping_agent_id) { // no event added yet for this agent
+                    int facility_id_skipping_agent = facilityCoordinates_home_nr_day.at(skipping_agent_id);
+                    int home_state = facilityLabels_allCategories_nr_day.at(0).at(facility_id_skipping_agent);
+                    int home_model_type = model_type_of_domain.at(home_state);
+                    bool home_closed = home_model_type >= 0 && !with_coupling_states.at(home_model_type).at(local_index.at(home_state));
+
+                    // First check membership in closed ABM states to avoid searching every state for every agent.
+                    int current_state = -1;
+                    for (int idx=0; idx<nr_ABM_states; idx++) {
+                        if (!with_coupling_states.at(abm_idx).at(idx) && agentID_healthStatus_map.at(idx).count(skipping_agent_id)) {
+                            current_state = stateIndices_ABM.at(idx);
+                            break;
+                        }
+                    }
+                    if (home_closed && current_state < 0) {
+                        for (int idx=0; idx<nr_ABM_states; idx++) {
+                            if (agentID_healthStatus_map.at(idx).count(skipping_agent_id)) {
+                                current_state = stateIndices_ABM.at(idx);
+                                break;
+                            }
+                        }
+                    }
+
+                    bool keep_current_state = current_state >= 0 && current_state != home_state;
+                    int facility_id_new = keep_current_state ? -1 : facility_id_skipping_agent;
+                    int category_id_new = keep_current_state ? -1 : 0;
+                    if (keep_current_state) { // do not create a home event across a closed federal-state border
+                        agentID_location_commuting_start[skipping_agent_id] = current_state;
+                        agentID_location_commuting_end[skipping_agent_id] = current_state;
+                    }
 
                     filtered_event_data.at(row_idx).at(0) = timestep_in_seconds; //time
                     filtered_event_data.at(row_idx).at(1) = 0; // activity start
                     filtered_event_data.at(row_idx).at(2) = skipping_agent_id;
-                    filtered_event_data.at(row_idx).at(3) = facility_id_skipping_agent;
-                    filtered_event_data.at(row_idx).at(4) = 0; //category index home
+                    filtered_event_data.at(row_idx).at(3) = facility_id_new;
+                    filtered_event_data.at(row_idx).at(4) = category_id_new;
                     row_idx++;
 
                     filtered_event_data.at(row_idx).at(0) = next_timestep_in_seconds; //time
                     filtered_event_data.at(row_idx).at(1) = 1; // activity end
                     filtered_event_data.at(row_idx).at(2) = skipping_agent_id;
-                    filtered_event_data.at(row_idx).at(3) = facility_id_skipping_agent; //facility index
-                    filtered_event_data.at(row_idx).at(4) = 0; //category index home
+                    filtered_event_data.at(row_idx).at(3) = facility_id_new;
+                    filtered_event_data.at(row_idx).at(4) = category_id_new;
                     row_idx++;
                 }
                 else if (row_idx >= 1 && filtered_event_data.at(row_idx-1).at(2) == skipping_agent_id && filtered_event_data.at(row_idx-1).at(0) != next_timestep_in_seconds) { // there is at least one event but not at the end of the time step
@@ -670,34 +742,6 @@ public:
                 continue;
             }
 
-            // correct event locations in case it does not make sense
-            if (i+2 < dayData_size && agent_id == dayData.at(i+1).at(2) && activity_type == 1 && agent_id == dayData.at(i+2).at(2)) {
-                if (facility_id != dayData.at(i+1).at(3) || category_id != dayData.at(i+1).at(4)) { // does not make sense, activity should start and end at same location
-                    dayData.at(i+2).at(3) = dayData.at(i+1).at(3);
-                    dayData.at(i+2).at(4) = dayData.at(i+1).at(4);
-                }
-                else {
-                    dayData.at(i+1).at(3) = dayData.at(i+2).at(3);
-                    dayData.at(i+1).at(4) = dayData.at(i+2).at(4);
-                }
-            }
-            if (i+1 < dayData_size && agent_id == dayData.at(i+1).at(2) && activity_type == 0 && (facility_id != dayData.at(i+1).at(3) || category_id != dayData.at(i+1).at(4)) ) { // does not make sense, activity should start and end at same location
-                if (i+2 < dayData_size && agent_id == dayData.at(i+2).at(2)) {
-                    if (facility_id != dayData.at(i+2).at(3) || category_id != dayData.at(i+2).at(4)) {
-                        dayData.at(i+1).at(3) = facility_id;
-                        dayData.at(i+1).at(4) = category_id;
-                    }
-                    else {
-                        facility_id = dayData.at(i+1).at(3);
-                        category_id = dayData.at(i+1).at(4);
-                    }
-                }
-                else { // only two consecutive events left
-                    dayData.at(i+1).at(3) = facility_id;
-                    dayData.at(i+1).at(4) = category_id;
-                }
-            }
-
             if ((!event_of_last_agent) && last_event && (previous_person_id != agent_id)) { //previous_person_id != agent_id means no initial event was added for this person (agent_id) because there is only one event for this person (agent_id)!
                 filtered_event_data.at(row_idx).at(0) = timestep_in_seconds; //time
                 filtered_event_data.at(row_idx).at(1) = 0; // activity start
@@ -733,7 +777,7 @@ public:
                     }
                 }
                 if (event_ids_of_agent_id_not_edu.size() == 0) { // no event found for this agent_id besides education
-                    int home_facility_id = facilityCoordinates_home_nr_day[agent_id];
+                    int home_facility_id = facilityCoordinates_home_nr_day.at(agent_id);
                     filtered_event_data.at(row_idx).at(0) = timestep_in_seconds; //time
                     filtered_event_data.at(row_idx).at(1) = 0;
                     filtered_event_data.at(row_idx).at(2) = agent_id;
@@ -750,50 +794,61 @@ public:
                 }
                 continue; // education lockdown, ignore all events of this category
             }
-            else if ((!event_of_last_agent) && (category_id != 0) && with_restriction) { // remove activity with a certain probability before the activity starts
-                double probability_notAtHome = activityChangePercentage.at(int(dt*step)).at(1)/100.0; // not at home
-                if (probability_notAtHome < 0) { // negative means we have to ignore some events
-                    probability_notAtHome = - probability_notAtHome; // make sure it is positive (easier to understand)
-                    double random_number = dis(gen_local); // pick a random number between 0 and 1
-                    if (random_number <= probability_notAtHome) {
-                        previous_event_ignored = true; // make sure to ignore start and end of events
-                        previous_event_ignored_agent_id = agent_id;
+            else if ((!event_of_last_agent) && (category_id != 0) && with_restriction && reduced_activities.at(i)) { // remove activity with a certain probability before the activity starts
+                std::vector<int> event_ids_of_agent_id;
+                int first_index_agent_id = map_agent_id_idx_first_event_data.at(agent_id);
+                for (int event_j = first_index_agent_id; event_j < dayData_size; event_j++) {
+                    if (dayData.at(event_j).at(2) == agent_id) {
+                        event_ids_of_agent_id.push_back(event_j);
+                    }
+                    if (dayData.at(event_j).at(2) != agent_id) { // next agent -> break 
+                        break;
+                    }
+                }
 
-                        std::vector<int> event_ids_of_agent_id;
-                        int first_index_agent_id = map_agent_id_idx_first_event_data.at(agent_id);
-                        for (int event_j = first_index_agent_id; event_j < dayData_size; event_j++) {
-                            if (dayData.at(event_j).at(2) == agent_id) {
-                                event_ids_of_agent_id.push_back(event_j);
-                            }
-                            if (dayData.at(event_j).at(2) != agent_id) { // next agent -> break 
-                                break;
-                            }
+                bool only_event = (event_ids_of_agent_id.size() == 2 && dayData.at(event_ids_of_agent_id.at(0)).at(1) == 0) || (event_ids_of_agent_id.size() == 1);
+                bool keep_original_event = false;
+                int home_facility_id = -1;                        
+                if (only_event) { // no event found for this agent_id besides current event (and next event if its end of same activity)
+                    home_facility_id = facilityCoordinates_home_nr_day.at(agent_id);
+                    int home_state = facilityLabels_allCategories_nr_day.at(0).at(home_facility_id);
+                    int event_state = facilityLabels_allCategories_nr_day.at(category_id).at(facility_id);
+                    auto state_is_closed = [&](int federal_state) {
+                        int model_type = model_type_of_domain[federal_state];
+                        if (model_type >= 0 && !with_coupling_states.at(model_type).at(local_index[federal_state])) {
+                            return true;
                         }
-                        if ( (event_ids_of_agent_id.size() == 2 && dayData.at(event_ids_of_agent_id.at(0)).at(1) == 0)
-                            || (event_ids_of_agent_id.size() == 1) ) { // no event found for this agent_id besides current event (and next event if its end of same event)
-                            int home_facility_id = facilityCoordinates_home_nr_day[agent_id];
-                            
-                            filtered_event_data.at(row_idx).at(0) = timestep_in_seconds; //time
-                            filtered_event_data.at(row_idx).at(1) = 0;
-                            filtered_event_data.at(row_idx).at(2) = agent_id;
-                            filtered_event_data.at(row_idx).at(3) = home_facility_id;    
-                            filtered_event_data.at(row_idx).at(4) = 0; //category index home
-                            row_idx++;
+                        return false;
+                    };                            
+                    if ((home_state != event_state) && (state_is_closed(home_state) || state_is_closed(event_state))) {
+                        keep_original_event = true;
+                    }
+                }
 
-                            filtered_event_data.at(row_idx).at(0) = next_timestep_in_seconds; //time
-                            filtered_event_data.at(row_idx).at(1) = 1; // activity or end
-                            filtered_event_data.at(row_idx).at(2) = agent_id;
-                            filtered_event_data.at(row_idx).at(3) = home_facility_id; //facility index   
-                            filtered_event_data.at(row_idx).at(4) = 0; //category index home
-                            row_idx++;
-                        }
-                        if (last_event && !added_extra_event) { // last event can not be skipped because no final event was added for current agent yet
-                            agent_id = -1; // artificial "previous_person_id != agent_id" to add event at end of time step
-                            event_of_last_agent = true; // if the next block (if ((!event_of_last_agent) && last_event && (previous_person_id != agent_id))) does not exist anymore: delete this row!!
-                        }
-                        else {
-                            continue; // continue with next event
-                        }
+                if (!keep_original_event) {
+                    previous_event_ignored = true; // make sure to ignore start and end of events
+                    previous_event_ignored_agent_id = agent_id;
+                    if (only_event) { // no event found for this agent_id besides current event (and next event if its end of same activity)
+                        filtered_event_data.at(row_idx).at(0) = timestep_in_seconds; //time
+                        filtered_event_data.at(row_idx).at(1) = 0;
+                        filtered_event_data.at(row_idx).at(2) = agent_id;
+                        filtered_event_data.at(row_idx).at(3) = home_facility_id;    
+                        filtered_event_data.at(row_idx).at(4) = 0; //category index home
+                        row_idx++;
+
+                        filtered_event_data.at(row_idx).at(0) = next_timestep_in_seconds; //time
+                        filtered_event_data.at(row_idx).at(1) = 1; // activity or end
+                        filtered_event_data.at(row_idx).at(2) = agent_id;
+                        filtered_event_data.at(row_idx).at(3) = home_facility_id; //facility index   
+                        filtered_event_data.at(row_idx).at(4) = 0; //category index home
+                        row_idx++;
+                    }
+                    if (last_event && !added_extra_event) { // last event can not be skipped because no final event was added for current agent yet
+                        agent_id = -1; // artificial "previous_person_id != agent_id" to add event at end of time step
+                        event_of_last_agent = true; // if the next block (if ((!event_of_last_agent) && last_event && (previous_person_id != agent_id))) does not exist anymore: delete this row!!
+                    }
+                    else {
+                        continue; // continue with next event
                     }
                 }
             }
@@ -1037,7 +1092,7 @@ public:
         return std::make_tuple(row_idx, agentID_location_commuting_start, agentID_location_commuting_end);
     }
     
-    std::tuple< std::vector<std::unordered_map<int, int>>, std::vector<int>, std::vector<std::vector<int>>, std::vector<std::vector<int>> > step(const std::vector<std::vector<int>>& event_data, int filtered_event_data_size, std::vector<std::vector<bool>> with_coupling_states, std::unordered_map<int, int>& agentID_location_commuting_start, std::unordered_map<int, int>& agentID_location_commuting_end, std::unordered_map<int, int> agentID_healthStatus, int& step, std::vector<double>& infection_rates, int& nr_day, double& population_scale, std::ranlux24_base& gen_local, int& verbosity, int run, int correction_step) { 
+    std::tuple< std::vector<std::unordered_map<int, int>>, std::vector<int>, std::vector<std::vector<int>>, std::vector<std::vector<int>> > step(const std::vector<std::vector<int>>& event_data, int filtered_event_data_size, const std::vector<std::vector<bool>>& with_coupling_states, std::unordered_map<int, int>& agentID_location_commuting_start, std::unordered_map<int, int>& agentID_location_commuting_end, const std::vector<std::unordered_map<int, int>>& agentID_healthStatus_map, std::vector<int>& healthStatus_all_agents_in_ABM, int& step, std::vector<double>& infection_rates, int& nr_day, double& population_scale, std::ranlux24_base& gen_local, int& verbosity, int run, std::string correction_step_str) { 
         double dt = 1.0/dt_inv;
         int corrected_step = step % dt_inv;
 
@@ -1075,6 +1130,14 @@ public:
             if (agent_id != previous_agent_id) { // new agent
                 map_agent_id_idx_first_filtered_event_data[agent_id] = i;
                 previous_agent_id = agent_id;
+            }
+        }
+
+        std::unordered_map<int, int> agentID_healthStatus;
+        // flatten agentID_healthStatus_map for ABM step
+        for (int state_ABM_idx = 0; state_ABM_idx < nr_ABM_states; state_ABM_idx++) {
+            for (const auto& [agent_id, healthState]: agentID_healthStatus_map.at(state_ABM_idx)) {
+                agentID_healthStatus[agent_id] = healthState;
             }
         }
 
@@ -1155,7 +1218,6 @@ public:
             }
             containers.at(category_index).at(facility_index).push_back({agent_id, time_entering, time_leaving});
         }
-        std::cout << "after containers" << std::endl;
 
         // find out whether an agent leaves a container, for checking whether the health status changes or not!
         // deep copy health state map
@@ -1164,7 +1226,7 @@ public:
             int agent_id = event_data[i][2];
             int healthState = agentID_healthStatus.at(agent_id);
 
-            if (healthState > 0) { // not susceptible 
+            if (healthState > 0 || agentID_healthStatus_next.at(agent_id) > 0) { // not susceptible or already infected in this step
                 continue;
             }
 
@@ -1234,10 +1296,11 @@ public:
                 // probability of picking FFP2 with sh=0.6 is 90% and cloth mask with sh=0.15 is 10%
                 double sh = 1.0, in = 1.0; // sh shedding, in intake
                 double rand_val;
+                std::vector<double> infection_exposures(durations_of_interaction.begin(), durations_of_interaction.end());
                 double exponent = total_duration_of_interaction * sh * in;
                 int day_shift_mask_wearing = day_shift_mask_wearing_all.at(facilityLabels_allCategories_day.at(category_index).at(facility_index));
             
-                if (end_of_day_in_seconds_dt*step > day_shift_mask_wearing && (category_index == 2 || category_index == 5)) { // masks are only worn in shops and after April 29th
+                if (dt*step > day_shift_mask_wearing && (category_index == 2 || category_index == 5)) { // masks are only worn in shops and after April 29th
                     exponent = 0.0;
                     for (int idx_infectious = 0; idx_infectious < cnt_infectious_in_container; idx_infectious++) {
                         rand_val = dis_uniform(gen_local);
@@ -1249,7 +1312,8 @@ public:
                             sh = 0.15;
                             in = 0.025;
                         }
-                        exponent += durations_of_interaction[idx_infectious] * sh * in;
+                        infection_exposures[idx_infectious] *= sh * in;
+                        exponent += infection_exposures[idx_infectious];
                     } 
                 }
 
@@ -1297,7 +1361,6 @@ public:
                 }
             }
         }
-        std::cout << "after health status change of susceptible" << std::endl;
 
         std::vector<int> ids;
         ids.reserve(agentID_healthStatus.size());
@@ -1363,8 +1426,11 @@ public:
                 }
             }
         }
-        std::cout << "after health status change of everyone else" << std::endl;
         
+        for (const auto& [agent_id, healthState] : agentID_healthStatus_next) {
+            healthStatus_all_agents_in_ABM.at(agent_id) = healthState;
+        }
+
         ///////////////
         // compute final location of agents and check if they are in PDE/ODE domain or not
         std::vector<int> agent_IDs_in_ABM;
@@ -1378,7 +1444,7 @@ public:
         int stateIdxSpecificModelType = -1;
         int agent_id;
 
-        if ( filtered_event_data_size > 0 &&  // during the night there are sometimes timesteps without events
+        if ( filtered_event_data_size > 0 &&  // during the night there might be timesteps without events
             ( (nr_ABM_states > 1)
                || 
               ((nr_PDE_states + nr_ODE_states) > 0 && (nr_ABM_states == 1)) ) ) {
@@ -1405,10 +1471,10 @@ public:
                     if (category_index == -1) { // missing information: agent is changing location. 
                         // artificial events are at .. 
                         if (event_data[index_event_data][0] == end_of_day_in_seconds_dt*(corrected_step+1)) {
-                            bundesland_nr = agentID_location_commuting_end[previous_agent_id];
+                            bundesland_nr = agentID_location_commuting_end.at(previous_agent_id);
                         }
                         else { // if (event_data[index_event_data][0] == end_of_day_in_seconds_dt*(corrected_step)) {
-                            bundesland_nr = agentID_location_commuting_start[previous_agent_id];
+                            bundesland_nr = agentID_location_commuting_start.at(previous_agent_id);
                         }
 
                         int model_type = model_type_of_domain[bundesland_nr];
@@ -1435,11 +1501,24 @@ public:
                         healthStatus_agents_in_PDE[stateIdxSpecificModelType][agentID_healthStatus_next[previous_agent_id]]++;
                     } 
                     else { // bleibt im ABM als agent
-                        if (stateIdxSpecificModelType < 0) { // federal state is not modeled at all
-                            stateIdxSpecificModelType = 0; // add agents outside of modeling domain to one of the ABM states (e.g. state 0) so that they are not lost and can be tracked in the ABM, and also possible infection events are not lost
+                        int state_ABM_idx = -1;
+                        if (!in_ODE && !in_PDE && stateIdxSpecificModelType >= 0) {
+                            state_ABM_idx = stateIdxSpecificModelType;
                         }
+                        else {
+                            for (int idx=0; idx<nr_ABM_states; idx++) {
+                                if (agentID_healthStatus_map[idx].count(previous_agent_id)) {
+                                    state_ABM_idx = idx;
+                                    break;
+                                }
+                            }
+                        }
+                        if (state_ABM_idx < 0) {
+                            std::cerr << "Cannot determine ABM state for agent " + std::to_string(previous_agent_id) << std::endl;
+                            std::exit(EXIT_FAILURE);
+                        }   
                         agent_IDs_in_ABM.push_back(previous_agent_id); 
-                        healthStatus_agents_in_ABM[stateIdxSpecificModelType][previous_agent_id] = agentID_healthStatus_next[previous_agent_id];
+                        healthStatus_agents_in_ABM[state_ABM_idx][previous_agent_id] = agentID_healthStatus_next[previous_agent_id];
 
                         if ((verbosity == 2) && (step % (8*3) == 0)) {
                             if (x>0 && y>0) { 
@@ -1452,15 +1531,17 @@ public:
             }
         }
         else { // all agents stay in ABM domain
-            for (const auto& kv : agentID_healthStatus_next) {
-                agent_IDs_in_ABM.push_back(kv.first);
-                healthStatus_agents_in_ABM[0][kv.first] = kv.second;
+            for (int state_ABM_idx = 0; state_ABM_idx < nr_ABM_states; state_ABM_idx++) {
+                for (const auto& [agent_id, healthState] : agentID_healthStatus_map.at(state_ABM_idx)) {
+                    agent_IDs_in_ABM.push_back(agent_id);
+                    healthStatus_agents_in_ABM[state_ABM_idx][agent_id] = agentID_healthStatus_next.at(agent_id);
+                }
             }
         }
         
         // ///////////////
         if ((verbosity == 2) && (step % (8*3) == 0) && (run == 0)) {
-            std::string filename_position = "../../work/output/output_data_optim_" + std::to_string(correction_step) + "/agents_position_0.txt";
+            std::string filename_position = "../../work/output/output_data_optim_" + correction_step_str + "/agents_position_0.txt";
             std::ofstream outfile_position;
             if (step == 0) { 
                 outfile_position.open(filename_position);  // Datei überschreiben im ersten Durchlauf
@@ -1476,7 +1557,7 @@ public:
 
 
             // save additionally the status of agents
-            std::string filename_healthStatus = "../../work/output/output_data_optim_" + std::to_string(correction_step) + "/agents_healthStatus_0.txt";
+            std::string filename_healthStatus = "../../work/output/output_data_optim_" + correction_step_str + "/agents_healthStatus_0.txt";
             std::ofstream outfile_healthStatus;
             if (step == 0) { 
                 outfile_healthStatus.open(filename_healthStatus);  // Datei überschreiben im ersten Durchlauf

@@ -1,7 +1,27 @@
-verbosity: 0 # 0: less output, no file saving; 1: more output, file savings without agents position and health states, 2: more output, all file savings
-num_threads: 1
+verbosity: 1 #0: less output, no file saving; 1: more output, file savings without agents position and health states, 2: more output, all file savings
+num_threads: 1 #10 #
 maxRun: 1 # initial run is 0
 nbr_simulation_days: 14
+
+# only important if non-ABM state becomes ABM state or vice versa:
+# empty "" string means default scenario, "_Berlin_ABM" means Berlin is ABM state 
+# string is needed for jump matrix in ABM.cpp
+# the string needs to be the same as in create_trajectories.cpp because the string is added to the jump matrix file name
+addOn: "" #"" or "_Berlin_ABM" or "_all_ABM" or "_NW_ABM" or ..
+
+# exclude one federal state from coupling: spelling must be exactly the same as below, e.g. german spelling without umlauts
+# (change "all_closed" to true to exclude all federal states from coupling)
+# if we start main of no_zero_covid.cpp, this option is ignored
+no_coupling_state: "" #"" (no federal state) or "Berlin" or "Nordrhein-Westfalen" or ..
+
+all_closed: false 
+
+# keep an eye on one federal state for in- and outflow counting: spelling must be exactly the same as below
+# if USE_INOUTFLOW (see model_setup.hh) is set to false, this option is ignored
+inflow_outflow_federal_state: "" #"" (no federal state) or "Berlin" or "Nordrhein-Westfalen" or ..
+
+no_covid: false #true #
+zero_covid: false #true #
 
 # assign model types: 0 -> ABM, 1 -> PDE, 2 -> ODE, -1 -> not modeled at all
 # do not change the order of the states, as it is used in the model setup
@@ -21,3 +41,19 @@ Mecklenburg-Vorpommern: 0
 Sachsen: 0
 Sachsen-Anhalt: 0
 Thueringen: 0
+# Schleswig-Holstein: 0
+# Hamburg: 0
+# Niedersachsen: 0
+# Bremen: 0
+# Nordrhein-Westfalen: 0
+# Hessen: 0
+# Rheinland-Pfalz: 0
+# Baden-Wuerttemberg: 0
+# Bayern: 0
+# Saarland: 0
+# Berlin: 0
+# Brandenburg: 0
+# Mecklenburg-Vorpommern: 0
+# Sachsen: 0
+# Sachsen-Anhalt: 0
+# Thueringen: 0

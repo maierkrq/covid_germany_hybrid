@@ -8,10 +8,13 @@
 
 #include <dune/common/fvector.hh>
 
-//only important if non-ABM state becomes ABM state or vice versa:
-// empty "" string means default scenario, "_Berlin_ABM" means Berlin is ABM state 
-// string is needed for jump matrix in ABM.cpp
-const std::string addOn = ""; //"_Berlin_ABM"; //
+#define USE_INOUTFLOW 1 // USE_INOUTFLOW = 1: Version mit In-/Outflow-Zählung; USE_INOUTFLOW = 0: Version ohne In-/Outflow-Zählung.
+
+const double eps = 1e-10;
+
+std::string addOn; 
+std::string no_coupling_state; 
+std::string inflow_outflow_federal_state;
 
 int initial_nr_day;
 int initial_week_day;
@@ -19,7 +22,7 @@ const int nbr_day_types = 3;
 
 const int nbr_compartments = 8;
 
-const int nbr_model_types = 3; // PDE, ABM and ODE
+const int nbr_model_types = 3; // ABM, PDE and ODE
 const int abm_idx = 0; 
 const int pde_idx = 1; 
 const int ode_idx = 2; 
@@ -65,8 +68,8 @@ std::vector<std::vector<double>> normalized_inv_V_PDE;
 std::vector<double> readLandscape(std::string filename) {
     std::ifstream file(filename, std::ios::binary);
     if (!file) {
-        std::cerr << "Fehler beim Öffnen der Datei " << filename << std::endl;
-        return std::vector<double>();
+        std::cout << "Fehler beim Öffnen der Datei " << filename << std::endl;
+        std::exit(EXIT_FAILURE);
     }
 
     // get filesize
@@ -85,8 +88,8 @@ std::vector<double> readLandscape(std::string filename) {
 std::vector<std::vector<double>> readGradient(std::string filename) {
     std::ifstream file(filename, std::ios::binary);
     if (!file) {
-        std::cerr << "Fehler beim Öffnen der Datei " << filename << std::endl;
-        return std::vector<std::vector<double>>();
+        std::cout << "Fehler beim Öffnen der Datei " << filename << std::endl;
+        std::exit(EXIT_FAILURE);
     }
 
     // get filesize
@@ -111,8 +114,8 @@ std::vector<std::vector<double>> readTargetData(std::string bundesland){
     std::ifstream infile(filename, std::ios::binary);
 
     if (!infile) {
-        std::cerr << "Datei " << filename << " konnte nicht geöffnet werden" << std::endl;
-        return std::vector<std::vector<double>>();
+        std::cout << "Datei " << filename << " konnte nicht geöffnet werden" << std::endl;
+        std::exit(EXIT_FAILURE);
     }
     // get filesize
     infile.seekg(0, std::ios::end);
@@ -128,8 +131,8 @@ std::vector<std::vector<double>> readTargetData(std::string bundesland){
         infile.read(reinterpret_cast<char*>(&value2), sizeof(value2));
 
         if (!infile) {
-            std::cerr << "Fehler beim Lesen." << std::endl;
-            break;
+            std::cout << "Fehler beim Lesen." << std::endl;
+            std::exit(EXIT_FAILURE);
         }
         data[i][0] = value1;
         data[i][1] = value2;
@@ -138,7 +141,7 @@ std::vector<std::vector<double>> readTargetData(std::string bundesland){
     return data;
 }
 
-void plot_result(std::vector<double> result, std::vector<double> target, int correction_step, std::string fileAddOn="") {
+void plot_result(std::vector<double> result, std::vector<double> target, std::string correction_step_str, std::string fileAddOn="") {
     int numTimeSteps = (int) result.size();
 
     std::string colors[] = {"orange", "black"}; 
@@ -149,7 +152,7 @@ void plot_result(std::vector<double> result, std::vector<double> target, int cor
     fprintf(gnuplotPipe, "set ylabel 'number of infectious'\n");
     fprintf(gnuplotPipe, "set logscale y\n"); // Y-Achse auf logarithmisch setzen
 
-    std::string dataFileName = "data_all_provinces.dat";
+    std::string dataFileName = "data_all_provinces_" + correction_step_str + ".dat";
     std::ofstream dataFile(dataFileName);
 
     for (int timeStep = 0; timeStep < numTimeSteps; timeStep++) {
@@ -160,7 +163,7 @@ void plot_result(std::vector<double> result, std::vector<double> target, int cor
     dataFile.close();
 
     fprintf(gnuplotPipe, "set terminal png\n");
-    fprintf(gnuplotPipe, "set output '../../work/output/output_data_optim_%d/Symptomatic_hybrid_interval_0_%s.png'\n", correction_step, fileAddOn.c_str());
+    fprintf(gnuplotPipe, "set output '../../work/output/output_data_optim_%s/Symptomatic_hybrid_interval_0_%s.png'\n", correction_step_str.c_str(), fileAddOn.c_str());
     fprintf(gnuplotPipe, "set title ''\n");
     fprintf(gnuplotPipe, "plot ");
 
@@ -170,4 +173,8 @@ void plot_result(std::vector<double> result, std::vector<double> target, int cor
             dataFileName.c_str(), 1, 1, colors[1].c_str());
 
     pclose(gnuplotPipe);
+
+    if (std::remove(dataFileName.c_str()) != 0) {
+        std::cerr << "Fehler beim Löschen der Datei " << dataFileName << std::endl;
+    }
 }
