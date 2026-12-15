@@ -5,6 +5,25 @@ model for Germany. The image is built and pushed to a registry; anyone who
 wants to run the model pulls it and supplies the (confidential) model
 input data via a local mount at run time.
 
+## Publication and reproducibility
+
+The hybrid modeling framework is described in the following paper:
+
+- Kehrer, K. and Conrad, T. O. F. (2026).
+  [Mobility-Informed Coupling of ABM, PDE, and ODE Models for Pandemic Simulation in Germany](https://arxiv.org/abs/2606.20652).
+
+The software version used to generate the results reported in the paper,
+together with selected input data and simulation results, is archived on
+[Zenodo](https://doi.org/10.5281/zenodo.25096111).
+
+Due to data access restrictions, not all input data required to reproduce
+the simulation results can be made publicly available. Further information
+on data availability is provided in the paper.
+
+This GitHub repository may contain newer versions of the code.
+To reproduce the results reported in the paper, please use the archived
+software version on Zenodo.
+
 ## Building and publishing the image
 
 ### 1. Download the Kaskade dependencies (one-time, or when they change)
